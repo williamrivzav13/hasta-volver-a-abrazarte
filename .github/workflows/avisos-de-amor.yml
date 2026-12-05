@@ -1,0 +1,106 @@
+name: Avisos de amor
+
+on:
+  push:
+    branches: [main]
+    paths: ['index.html']
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: avisos-de-amor
+  cancel-in-progress: false
+
+jobs:
+  avisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Leer cartas del repositorio
+        uses: actions/checkout@v4
+      - name: Enviar avisos de cartas publicadas
+        env:
+          ONESIGNAL_API_KEY: ${{ secrets.ONESIGNAL_API_KEY }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import time
+          import urllib.request
+          import urllib.error
+          import uuid
+          from pathlib import Path
+          from zoneinfo import ZoneInfo
+
+          APP = '10e9ca47-5fcc-4cad-bdce-eb08453ddffa'
+          SITE = 'https://williamrivzav13.github.io/hasta-volver-a-abrazarte/'
+          START = dt.date(2026, 12, 1)
+          TODAY = dt.datetime.now(ZoneInfo('America/Chicago')).date()
+          DAY = (TODAY - START).days + 1
+
+          if not 6 <= DAY <= 19:
+              print('Fuera del periodo de avisos automaticos (dias 6 a 19).')
+              raise SystemExit(0)
+
+          def posts(html):
+              m = re.search(r'<script\b[^>]*\bid=["\']site-data["\'][^>]*>(.*?)</script>', html, re.S)
+              if not m:
+                  raise ValueError('No se encontro site-data en el HTML.')
+              return json.loads(m.group(1))['posts']
+
+          local = posts(Path('index.html').read_text(encoding='utf-8'))
+          due = {str(d): local[str(d)] for d in range(6, DAY + 1)
+                 if str(d) in local and local[str(d)].get('title') and local[str(d)].get('text')}
+          if not due:
+              print('No hay cartas nuevas para avisar.')
+              raise SystemExit(0)
+          key = os.environ.get('ONESIGNAL_API_KEY', '').strip()
+          if not key:
+              raise SystemExit('Falta configurar el secreto ONESIGNAL_API_KEY.')
+
+          for attempt in range(24):
+              try:
+                  request = urllib.request.Request(SITE + '?verificar=' + str(time.time_ns()),
+                      headers={'Cache-Control': 'no-cache', 'User-Agent': 'AvisosDeAmor/1.0'})
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      live = posts(response.read().decode('utf-8'))
+                  if all(live.get(d) == p for d, p in due.items()):
+                      break
+              except (OSError, ValueError, KeyError) as exc:
+                  print('Publicacion aun no verificable:', type(exc).__name__)
+              if attempt < 23:
+                  time.sleep(15)
+          else:
+              raise SystemExit('No se verifico la publicacion. Reejecuta el flujo cuando Pages termine.')
+
+          for d, p in due.items():
+              stable_id = str(uuid.uuid3(uuid.UUID(APP), 'carta-2026-12-dia-' + d))
+              payload = {
+                  'app_id': APP,
+                  'target_channel': 'push',
+                  'included_segments': ['Subscribed Users'],
+                  'headings': {'en': 'Hasta volver a abrazarte ❤️'},
+                  'contents': {'en': f'💌 ¡Recibiste el mensaje de amor que estabas esperando! Día {d}/19 — {p["title"]}'},
+                  'url': SITE,
+                  'idempotency_key': stable_id,
+              }
+              request = urllib.request.Request('https://api.onesignal.com/notifications',
+                  data=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+                  headers={'Authorization': 'Key ' + key, 'Content-Type': 'application/json'},
+                  method='POST')
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as response:
+                      result = json.load(response)
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit(f'OneSignal rechazo el aviso del dia {d}: HTTP {exc.code}. Revisa la clave y la configuracion.')
+              if not result.get('id'):
+                  raise SystemExit(f'OneSignal no confirmo un ID de mensaje para el dia {d}. Revisa la audiencia.')
+              print(f'Dia {d}: OneSignal confirmo el mensaje {result["id"]} (nuevo o ya registrado).')
+          PY
