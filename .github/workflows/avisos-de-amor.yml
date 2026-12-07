@@ -85,7 +85,7 @@ jobs:
               payload = {
                   'app_id': APP,
                   'target_channel': 'push',
-                  'included_segments': ['Subscribed Users'],
+                  'included_segments': ['Total Subscriptions'],
                   'headings': {'en': 'Hasta volver a abrazarte ❤️'},
                   'contents': {'en': f'💌 ¡Recibiste el mensaje de amor que estabas esperando! Día {d}/19 — {p["title"]}'},
                   'url': SITE,
